@@ -1,0 +1,2 @@
+<img src="<?php echo e(asset('images/brand/tourlyyours-logo.png')); ?>" alt="TourlyYours logo" <?php echo e($attributes); ?>>
+<?php /**PATH C:\VSCODE\tourlyyours\laravel\resources\views\components\application-logo.blade.php ENDPATH**/ ?>
