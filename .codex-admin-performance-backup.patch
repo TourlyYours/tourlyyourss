@@ -1,0 +1,860 @@
+diff --git a/web/src/components/DashboardShell.tsx b/web/src/components/DashboardShell.tsx
+index 4150407..df9fd37 100644
+--- a/web/src/components/DashboardShell.tsx
++++ b/web/src/components/DashboardShell.tsx
+@@ -1,9 +1,11 @@
+ import { useEffect, useRef, useState } from 'react';
+ import { Link, useLocation } from 'react-router-dom';
+ import { useAuth, type AuthUser } from '../auth/AuthProvider';
++import { api } from '../lib/api';
++import { readSessionJson, writeSessionJson } from '../lib/browserStorage';
+ 
+ export type TravelerNotification = {
+-  kind: 'itinerary_approved' | 'ai_generated' | 'destination_added' | 'review_activity' | string;
++  kind: 'itinerary_approved' | 'ai_generated' | 'destination_added' | 'review_activity' | 'admin_queue' | 'agency_verification' | 'reports_alert' | string;
+   title: string;
+   message: string;
+   time: string;
+@@ -12,6 +14,17 @@ export type TravelerNotification = {
+ 
+ const EMPTY_NOTIFICATIONS: TravelerNotification[] = [];
+ const TRAVELER_NOTIFICATION_CACHE_KEY = 'tourlyyours.traveler.notifications';
++const ADMIN_NOTIFICATION_CACHE_KEY = 'tourlyyours.admin.notifications';
++
++type AdminDashboardNotificationPayload = {
++  stats?: {
++    pending_destinations?: number;
++    pending_itineraries?: number;
++    pending_agencies?: number;
++    flagged_reviews?: number;
++  };
++  recent_activity?: Array<{ text: string; time: string }>;
++};
+ 
+ type NavNode = {
+   href: string;
+@@ -188,19 +201,17 @@ function NavItem({
+   item,
+   pathname,
+   onNavigate,
+-  useDocumentNavigation = true,
+ }: {
+   item: NavNode;
+   pathname: string;
+   onNavigate?: () => void;
+-  useDocumentNavigation?: boolean;
+ }) {
+   const active = isActive(pathname, item);
+   const parentClass = active && item.children ? 'ty-nav-link ty-nav-link-parent-open' : active ? 'ty-nav-link ty-nav-link-active' : 'ty-nav-link';
+ 
+   return (
+     <div>
+-      <Link className={parentClass} onClick={onNavigate} reloadDocument={useDocumentNavigation} to={item.href}>
++      <Link className={parentClass} onClick={onNavigate} to={item.href}>
+         {item.icon}
+         <span>{item.label}</span>
+       </Link>
+@@ -213,7 +224,6 @@ function NavItem({
+                 key={child.href}
+                 className={childActive ? 'ty-nav-link ty-nav-link-sub ty-nav-link-sub-active' : 'ty-nav-link ty-nav-link-sub'}
+                 onClick={onNavigate}
+-                reloadDocument={useDocumentNavigation}
+                 to={child.href}
+               >
+                 {child.icon}
+@@ -228,6 +238,33 @@ function NavItem({
+ }
+ 
+ function NotificationGlyph({ kind }: { kind: TravelerNotification['kind'] }) {
++  if (kind === 'admin_queue') {
++    return icon(
++      <>
++        <rect x="4" y="3" width="16" height="18" rx="2" />
++        <path d="M8 7h8M8 11h8M8 15h5" />
++      </>,
++    );
++  }
++
++  if (kind === 'agency_verification') {
++    return icon(
++      <>
++        <rect x="3" y="6" width="18" height="14" rx="2" />
++        <path d="M7 6V4h10v2M8 11h8M8 15h5" />
++      </>,
++    );
++  }
++
++  if (kind === 'reports_alert') {
++    return icon(
++      <>
++        <path d="M12 9v4M12 17h.01" />
++        <path d="M10.3 3.8 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z" />
++      </>,
++    );
++  }
++
+   if (kind === 'itinerary_approved') {
+     return icon(
+       <>
+@@ -264,6 +301,71 @@ function NotificationGlyph({ kind }: { kind: TravelerNotification['kind'] }) {
+   );
+ }
+ 
++function formatNotificationTime(value?: string | null) {
++  if (!value) {
++    return 'Just now';
++  }
++
++  const date = new Date(value);
++  if (Number.isNaN(date.getTime())) {
++    return value;
++  }
++
++  return date.toLocaleString([], {
++    month: 'short',
++    day: 'numeric',
++    hour: 'numeric',
++    minute: '2-digit',
++  });
++}
++
++function buildAdminNotifications(payload: AdminDashboardNotificationPayload): TravelerNotification[] {
++  const notifications: TravelerNotification[] = [];
++  const pendingSubmissions = (payload.stats?.pending_destinations ?? 0) + (payload.stats?.pending_itineraries ?? 0);
++
++  if (pendingSubmissions > 0) {
++    notifications.push({
++      kind: 'admin_queue',
++      title: 'Moderation queue needs review',
++      message: `${pendingSubmissions} destination and itinerary submissions are waiting for moderation.`,
++      time: 'Open Moderate Content',
++      unread: true,
++    });
++  }
++
++  if ((payload.stats?.pending_agencies ?? 0) > 0) {
++    notifications.push({
++      kind: 'agency_verification',
++      title: 'Agency verification pending',
++      message: `${payload.stats?.pending_agencies ?? 0} agencies are waiting for verification review.`,
++      time: 'Open Agency Verification',
++      unread: true,
++    });
++  }
++
++  if ((payload.stats?.flagged_reviews ?? 0) > 0) {
++    notifications.push({
++      kind: 'reports_alert',
++      title: 'Reports and review alerts detected',
++      message: `${payload.stats?.flagged_reviews ?? 0} review or moderation items need attention in reports and logs.`,
++      time: 'Check Reports & Logs',
++      unread: true,
++    });
++  }
++
++  (payload.recent_activity ?? []).slice(0, 3).forEach((item, index) => {
++    notifications.push({
++      kind: index === 0 ? 'review_activity' : 'destination_added',
++      title: 'Recent admin activity',
++      message: item.text,
++      time: formatNotificationTime(item.time),
++      unread: index === 0,
++    });
++  });
++
++  return notifications;
++}
++
+ export function DashboardShell({
+   title,
+   eyebrow,
+@@ -283,21 +385,12 @@ export function DashboardShell({
+   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+   const notificationWrapRef = useRef<HTMLDivElement | null>(null);
+   const [notifications, setNotifications] = useState<TravelerNotification[]>(() => {
+-    if (travelerNotifications !== undefined) {
++    if (travelerNotifications !== undefined && user?.role === 'traveler') {
+       return travelerNotifications;
+     }
+ 
+-    const raw = window.sessionStorage.getItem(TRAVELER_NOTIFICATION_CACHE_KEY);
+-    if (!raw) {
+-      return EMPTY_NOTIFICATIONS;
+-    }
+-
+-    try {
+-      return JSON.parse(raw) as TravelerNotification[];
+-    } catch {
+-      window.sessionStorage.removeItem(TRAVELER_NOTIFICATION_CACHE_KEY);
+-      return EMPTY_NOTIFICATIONS;
+-    }
++    const cacheKey = user?.role === 'admin' ? ADMIN_NOTIFICATION_CACHE_KEY : TRAVELER_NOTIFICATION_CACHE_KEY;
++    return readSessionJson<TravelerNotification[]>(cacheKey) ?? EMPTY_NOTIFICATIONS;
+   });
+   const unreadCount = notifications.filter((item) => item.unread).length;
+   const notificationPreview = notifications.slice(0, 4);
+@@ -308,9 +401,36 @@ export function DashboardShell({
+     }
+ 
+     setNotifications(travelerNotifications);
+-    window.sessionStorage.setItem(TRAVELER_NOTIFICATION_CACHE_KEY, JSON.stringify(travelerNotifications));
++    writeSessionJson(TRAVELER_NOTIFICATION_CACHE_KEY, travelerNotifications);
+   }, [travelerNotifications]);
+ 
++  useEffect(() => {
++    if (!user || user.role !== 'admin') {
++      return;
++    }
++
++    let cancelled = false;
++
++    void api
++      .get<AdminDashboardNotificationPayload>('/api/v1/admin/dashboard')
++      .then((response) => {
++        if (cancelled) {
++          return;
++        }
++
++        const nextNotifications = buildAdminNotifications(response.data);
++        setNotifications(nextNotifications);
++        writeSessionJson(ADMIN_NOTIFICATION_CACHE_KEY, nextNotifications);
++      })
++      .catch(() => {
++        // Keep cached notifications when dashboard fetch fails.
++      });
++
++    return () => {
++      cancelled = true;
++    };
++  }, [user]);
++
+   useEffect(() => {
+     if (!notificationPanelOpen && !logoutConfirmOpen) {
+       return undefined;
+@@ -363,7 +483,8 @@ export function DashboardShell({
+   const markNotificationRead = (index: number) => {
+     setNotifications((current) => {
+       const next = current.map((item, itemIndex) => (itemIndex === index ? { ...item, unread: false } : item));
+-      window.sessionStorage.setItem(TRAVELER_NOTIFICATION_CACHE_KEY, JSON.stringify(next));
++      const cacheKey = user?.role === 'admin' ? ADMIN_NOTIFICATION_CACHE_KEY : TRAVELER_NOTIFICATION_CACHE_KEY;
++      writeSessionJson(cacheKey, next);
+       return next;
+     });
+   };
+@@ -371,7 +492,8 @@ export function DashboardShell({
+   const markAllNotificationsRead = () => {
+     setNotifications((current) => {
+       const next = current.map((item) => ({ ...item, unread: false }));
+-      window.sessionStorage.setItem(TRAVELER_NOTIFICATION_CACHE_KEY, JSON.stringify(next));
++      const cacheKey = user?.role === 'admin' ? ADMIN_NOTIFICATION_CACHE_KEY : TRAVELER_NOTIFICATION_CACHE_KEY;
++      writeSessionJson(cacheKey, next);
+       return next;
+     });
+   };
+@@ -386,9 +508,8 @@ export function DashboardShell({
+   }
+ 
+   const items = navItems[user.role];
+-  const useDocumentNavigation = user.role !== 'admin';
+-  const initial = user.name.slice(0, 1).toUpperCase();
+-  const subtitle = `${user.name} · ${roleLabel(user.role)}`;
++  const displayName = user.name || [user.first_name, user.last_name].filter(Boolean).join(' ') || 'User';
++  const initial = displayName.slice(0, 1).toUpperCase();
+ 
+   return (
+     <div className={`role-shell ${roleClass(user.role)}`}>
+@@ -412,7 +533,6 @@ export function DashboardShell({
+                   item={item}
+                   onNavigate={() => setMobileOpen(false)}
+                   pathname={location.pathname}
+-                  useDocumentNavigation={useDocumentNavigation}
+                 />
+               ))}
+               <button className="ty-nav-link ty-sidebar-logout" onClick={() => setLogoutConfirmOpen(true)} type="button">
+@@ -434,7 +554,7 @@ export function DashboardShell({
+ 
+               <nav className="ty-nav">
+                 {items.map((item) => (
+-                  <NavItem key={item.href} item={item} pathname={location.pathname} useDocumentNavigation={useDocumentNavigation} />
++                  <NavItem key={item.href} item={item} pathname={location.pathname} />
+                 ))}
+               </nav>
+             </div>
+@@ -450,28 +570,73 @@ export function DashboardShell({
+               <header className="ty-topbar">
+                 <div className="ty-topbar-inner">
+                   {user.role === 'admin' ? (
+-                    <div className="ty-admin-head">
+-                      <div className="ty-admin-search-wrap">
+-                        <svg className="ty-nav-icon" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+-                          <circle cx="11" cy="11" r="7" />
+-                          <path d="m20 20-3.5-3.5" />
+-                        </svg>
+-                        <input className="ty-input" placeholder="Search admin records..." readOnly value="" />
+-                      </div>
+-                      <div className="ty-admin-top-actions">
+-                        <button className="ty-topbar-icon-btn" aria-label="Notifications" type="button">
+-                          <svg className="ty-nav-icon" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+-                            <path d="M15 17h5l-1.4-1.4a2 2 0 0 1-.6-1.4V11a6 6 0 1 0-12 0v3.2a2 2 0 0 1-.6 1.4L4 17h5" />
+-                            <path d="M9 17a3 3 0 0 0 6 0" />
+-                          </svg>
+-                        </button>
+-                      </div>
+-                      <div className="ty-admin-user">
+-                        <span className="admin-avatar">{initial}</span>
+-                        <div className="ty-admin-user-meta">
+-                          <p>{user.name}</p>
+-                          <p>{roleLabel(user.role)}</p>
++                    <div className="ty-admin-head ty-traveler-head">
++                      <div className="ty-traveler-head-spacer" aria-hidden="true" />
++                      <div className="ty-admin-top-actions ty-traveler-head-actions">
++                        <div className="ty-notification-wrap" ref={notificationWrapRef}>
++                          <button
++                            className="ty-topbar-icon-btn ty-notification-trigger"
++                            aria-expanded={notificationMenuOpen}
++                            aria-label="Notifications"
++                            onClick={() => setNotificationMenuOpen((current) => !current)}
++                            type="button"
++                          >
++                            {iconButtonGlyph()}
++                            {unreadCount > 0 ? <span className="ty-notification-badge">{Math.min(unreadCount, 9)}</span> : null}
++                          </button>
++
++                          {notificationMenuOpen ? (
++                            <div className="ty-notification-menu">
++                              <div className="ty-notification-menu-head">
++                                <h3>Notifications</h3>
++                                {unreadCount > 0 ? (
++                                  <button className="ty-notification-mark-all" onClick={markAllNotificationsRead} type="button">
++                                    Mark all read
++                                  </button>
++                                ) : null}
++                              </div>
++                              <div className="ty-notification-list">
++                                {notificationPreview.length > 0 ? (
++                                  notificationPreview.map((item, index) => (
++                                    <button
++                                      className={item.unread ? 'ty-notification-item ty-notification-item-unread' : 'ty-notification-item'}
++                                      key={`${item.kind}-${item.time}-${index}`}
++                                      onClick={() => markNotificationRead(index)}
++                                      type="button"
++                                    >
++                                      <span className={`ty-notification-item-icon ty-notification-item-icon-${item.kind}`}>
++                                        <NotificationGlyph kind={item.kind} />
++                                      </span>
++                                      <div className="ty-notification-item-copy">
++                                        <div className="ty-notification-item-top">
++                                          <p>{item.title}</p>
++                                          {item.unread ? <span className="ty-notification-unread-dot" /> : null}
++                                        </div>
++                                        <span>{item.message}</span>
++                                        <time>{item.time}</time>
++                                      </div>
++                                    </button>
++                                  ))
++                                ) : (
++                                  <div className="ty-notification-empty">No notifications yet.</div>
++                                )}
++                              </div>
++                              <button
++                                className="ty-notification-view-all"
++                                onClick={() => {
++                                  setNotificationMenuOpen(false);
++                                  setNotificationPanelOpen(true);
++                                }}
++                                type="button"
++                              >
++                                View all notifications
++                              </button>
++                            </div>
++                          ) : null}
+                         </div>
++                        <Link className="ty-agency-avatar-link" to="/profile">
++                          <span className="ty-traveler-avatar">{initial}</span>
++                        </Link>
+                       </div>
+                     </div>
+                   ) : user.role === 'traveler' ? (
+@@ -539,7 +704,9 @@ export function DashboardShell({
+                             </div>
+                           ) : null}
+                         </div>
+-                        <span className="ty-traveler-avatar">{initial}</span>
++                        <Link className="ty-agency-avatar-link" to="/profile">
++                          <span className="ty-traveler-avatar">{initial}</span>
++                        </Link>
+                       </div>
+                     </div>
+                   ) : user.role === 'travel_agency' ? (
+@@ -549,7 +716,7 @@ export function DashboardShell({
+                         <button className="ty-topbar-icon-btn ty-notification-trigger" aria-label="Notifications" type="button">
+                           {iconButtonGlyph()}
+                         </button>
+-                        <Link className="ty-agency-avatar-link" reloadDocument to="/agency/profile">
++                        <Link className="ty-agency-avatar-link" to="/agency/profile">
+                           <span className="ty-traveler-avatar">{initial}</span>
+                         </Link>
+                       </div>
+@@ -561,7 +728,7 @@ export function DashboardShell({
+                         <h1 className="ty-page-title">{title}</h1>
+                       </div>
+                       <div className="ty-topbar-actions">
+-                        <div className="ty-user-meta">{subtitle}</div>
++                        <div className="ty-user-meta">{`${displayName} · ${roleLabel(user.role)}`}</div>
+                         <button className="ty-btn-secondary ty-topbar-logout" onClick={() => setLogoutConfirmOpen(true)} type="button">
+                           Log Out
+                         </button>
+diff --git a/web/src/pages/AdminDashboardPage.tsx b/web/src/pages/AdminDashboardPage.tsx
+index d7742c4..1741c61 100644
+--- a/web/src/pages/AdminDashboardPage.tsx
++++ b/web/src/pages/AdminDashboardPage.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useState } from 'react';
++import { useEffect, useMemo, useState } from 'react';
+ import { Link } from 'react-router-dom';
+ import { AdminPageHero } from '../components/AdminPageHero';
+ import { DashboardShell } from '../components/DashboardShell';
+@@ -11,27 +11,156 @@ interface AdminDashboard {
+   recent_activity: Array<{ text: string; time: string }>;
+ }
+ 
+-function ChartBars({ data }: { data: Record<string, number> }) {
+-  const entries = Object.entries(data);
+-  const maxValue = Math.max(...Object.values(data), 1);
++type TrendEntry = {
++  label: string;
++  value: number;
++};
+ 
++function Icon({ children, className }: { children: React.ReactNode; className?: string }) {
+   return (
+-    <div className="mini-chart chart-surface">
+-      {entries.map(([label, value]) => (
+-        <div key={label} className="mini-chart-column">
+-          <div className="mini-chart-bar" style={{ height: `${(value / maxValue) * 100}%` }} />
+-          <span>{label}</span>
+-        </div>
+-      ))}
++    <svg className={className} fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
++      {children}
++    </svg>
++  );
++}
++
++function toTrendEntries(series: Record<string, number>): TrendEntry[] {
++  return Object.entries(series).map(([label, value]) => ({ label, value }));
++}
++
++function formatRelativeTime(value: string) {
++  const parsed = new Date(value);
++  if (Number.isNaN(parsed.getTime())) {
++    return value;
++  }
++
++  const diffMs = Date.now() - parsed.getTime();
++  const diffHours = Math.max(1, Math.floor(diffMs / (1000 * 60 * 60)));
++
++  if (diffHours < 24) {
++    return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
++  }
++
++  const diffDays = Math.floor(diffHours / 24);
++  return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
++}
++
++function describeMonthlyDelta(series: Record<string, number>, zeroText: string, positiveSuffix: string) {
++  const values = Object.values(series);
++  if (values.length < 2) {
++    return zeroText;
++  }
++
++  const delta = values[values.length - 1] - values[values.length - 2];
++  if (delta <= 0) {
++    return zeroText;
++  }
++
++  return `+${delta} ${positiveSuffix}`;
++}
++
++function LineTrendChart({ data }: { data: TrendEntry[] }) {
++  const chartWidth = 640;
++  const chartHeight = 280;
++  const padding = { top: 16, right: 18, bottom: 32, left: 40 };
++  const maxValue = Math.max(...data.map((item) => item.value), 1);
++  const innerWidth = chartWidth - padding.left - padding.right;
++  const innerHeight = chartHeight - padding.top - padding.bottom;
++  const stepX = data.length > 1 ? innerWidth / (data.length - 1) : innerWidth;
++  const gridValues = Array.from({ length: 6 }, (_, index) => Math.round((maxValue / 5) * (5 - index)));
++
++  const points = data.map((item, index) => {
++    const x = padding.left + stepX * index;
++    const y = padding.top + innerHeight - (item.value / maxValue) * innerHeight;
++    return { ...item, x, y };
++  });
++
++  const path = points.map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`).join(' ');
++  const areaPath = `${path} L ${points[points.length - 1]?.x ?? padding.left} ${chartHeight - padding.bottom} L ${points[0]?.x ?? padding.left} ${chartHeight - padding.bottom} Z`;
++
++  return (
++    <div className="admin-dashboard-chart-stage">
++      <svg aria-label="User growth trend" className="admin-dashboard-chart-svg" viewBox={`0 0 ${chartWidth} ${chartHeight}`}>
++        <defs>
++          <linearGradient id="admin-dashboard-line-gradient" x1="0" x2="0" y1="0" y2="1">
++            <stop offset="0%" stopColor="rgba(53, 98, 219, 0.24)" />
++            <stop offset="100%" stopColor="rgba(53, 98, 219, 0)" />
++          </linearGradient>
++        </defs>
++        {gridValues.map((value, index) => {
++          const y = padding.top + (innerHeight / 5) * index;
++          return (
++            <g key={value}>
++              <line className="admin-dashboard-grid-line" x1={padding.left} x2={chartWidth - padding.right} y1={y} y2={y} />
++              <text className="admin-dashboard-axis-label" textAnchor="end" x={padding.left - 10} y={y + 4}>
++                {value}
++              </text>
++            </g>
++          );
++        })}
++
++        <path className="admin-dashboard-area-fill" d={areaPath} />
++        <path className="admin-dashboard-line-main" d={path} />
++
++        {points.map((point) => (
++          <g key={point.label}>
++            <circle className="admin-dashboard-point-halo" cx={point.x} cy={point.y} r="8" />
++            <circle className="admin-dashboard-point" cx={point.x} cy={point.y} r="3.5" />
++          </g>
++        ))}
++
++        {points.map((point) => (
++          <text key={`${point.label}-axis`} className="admin-dashboard-axis-label" textAnchor="middle" x={point.x} y={chartHeight - 8}>
++            {point.label}
++          </text>
++        ))}
++      </svg>
+     </div>
+   );
+ }
+ 
+-function Icon({ children, className, style }: { children: React.ReactNode; className?: string; style?: React.CSSProperties }) {
++function BarTrendChart({ data }: { data: TrendEntry[] }) {
++  const chartWidth = 640;
++  const chartHeight = 280;
++  const padding = { top: 16, right: 18, bottom: 32, left: 40 };
++  const maxValue = Math.max(...data.map((item) => item.value), 1);
++  const innerWidth = chartWidth - padding.left - padding.right;
++  const innerHeight = chartHeight - padding.top - padding.bottom;
++  const slotWidth = innerWidth / Math.max(data.length, 1);
++  const barWidth = Math.min(58, slotWidth * 0.58);
++  const gridValues = Array.from({ length: 6 }, (_, index) => Math.round((maxValue / 5) * (5 - index)));
++
+   return (
+-    <svg className={className} fill="none" stroke="currentColor" strokeWidth="2" style={style} viewBox="0 0 24 24">
+-      {children}
+-    </svg>
++    <div className="admin-dashboard-chart-stage">
++      <svg aria-label="Destination submission trend" className="admin-dashboard-chart-svg" viewBox={`0 0 ${chartWidth} ${chartHeight}`}>
++        {gridValues.map((value, index) => {
++          const y = padding.top + (innerHeight / 5) * index;
++          return (
++            <g key={value}>
++              <line className="admin-dashboard-grid-line" x1={padding.left} x2={chartWidth - padding.right} y1={y} y2={y} />
++              <text className="admin-dashboard-axis-label" textAnchor="end" x={padding.left - 10} y={y + 4}>
++                {value}
++              </text>
++            </g>
++          );
++        })}
++
++        {data.map((item, index) => {
++          const height = maxValue === 0 ? 0 : (item.value / maxValue) * innerHeight;
++          const x = padding.left + slotWidth * index + (slotWidth - barWidth) / 2;
++          const y = padding.top + innerHeight - height;
++
++          return (
++            <g key={item.label}>
++              <rect className="admin-dashboard-bar" height={height} rx="10" width={barWidth} x={x} y={y} />
++              <text className="admin-dashboard-axis-label" textAnchor="middle" x={x + barWidth / 2} y={chartHeight - 8}>
++                {item.label}
++              </text>
++            </g>
++          );
++        })}
++      </svg>
++    </div>
+   );
+ }
+ 
+@@ -39,42 +168,32 @@ const statCards = [
+   {
+     key: 'travelers',
+     label: 'Total Travelers',
+-    meta: '+12 this week',
+-    metaColor: '#2563eb',
+-    iconBg: '#dbeafe',
+-    iconColor: '#2563eb',
++    kind: 'blue',
++    meta: (data: AdminDashboard) => describeMonthlyDelta(data.user_growth, 'Stable this month', 'this month'),
+     icon: <><circle cx="8" cy="9" r="3" /><circle cx="16" cy="9" r="3" /><path d="M3 19c0-2.5 2-4 5-4m8 4c0-2.5 2-4 5-4M7 19h10" /></>,
+   },
+   {
+     key: 'registered_agencies',
+     label: 'Registered Agencies',
+-    metaKey: 'pending_agencies',
+-    metaPrefix: '+',
+-    metaSuffix: ' pending',
+-    metaColor: '#7c3aed',
+-    iconBg: '#ede9fe',
+-    iconColor: '#7c3aed',
++    kind: 'violet',
++    meta: (data: AdminDashboard) => `+${data.stats.pending_agencies ?? 0} pending`,
+     icon: <><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M8 7V5h8v2M7 12h10" /></>,
+   },
+   {
+     key: 'approved_destinations',
+     label: 'Approved Destinations',
+-    meta: '+5 this month',
+-    metaColor: '#059669',
+-    iconBg: '#d1fae5',
+-    iconColor: '#059669',
++    kind: 'green',
++    meta: (data: AdminDashboard) => describeMonthlyDelta(data.destination_submissions, 'No new submissions', 'submissions this month'),
+     icon: <><path d="M12 22s7-6.5 7-12a7 7 0 1 0-14 0c0 5.5 7 12 7 12Z" /><circle cx="12" cy="10" r="2.5" /></>,
+   },
+   {
+     key: 'pending_reviews',
+     label: 'Pending Reviews',
+-    meta: 'Needs Attention',
+-    metaColor: '#f59e0b',
+-    iconBg: '#fef3c7',
+-    iconColor: '#d97706',
++    kind: 'amber',
++    meta: () => 'Needs attention',
+     icon: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+   },
+-];
++] as const;
+ 
+ export function AdminDashboardPage() {
+   const [data, setData] = useState<AdminDashboard | null>(null);
+@@ -87,6 +206,32 @@ export function AdminDashboardPage() {
+       .catch(() => setError('Unable to load admin dashboard.'));
+   }, []);
+ 
++  const userGrowthData = useMemo(() => toTrendEntries(data?.user_growth ?? {}), [data]);
++  const destinationData = useMemo(() => toTrendEntries(data?.destination_submissions ?? {}), [data]);
++  const alertItems = useMemo(() => {
++    if (!data) {
++      return [];
++    }
++
++    return [
++      {
++        kind: 'amber',
++        title: `${data.stats.pending_agencies ?? 0} Agencies Pending`,
++        text: 'Awaiting identity verification',
++      },
++      {
++        kind: 'blue',
++        title: `${(data.stats.pending_destinations ?? 0) + (data.stats.pending_itineraries ?? 0)} Submissions Pending`,
++        text: 'Awaiting moderation',
++      },
++      {
++        kind: 'rose',
++        title: `${data.stats.flagged_reviews ?? 0} Reports / Review Alerts`,
++        text: 'Check reports and logs for escalations',
++      },
++    ];
++  }, [data]);
++
+   return (
+     <DashboardShell eyebrow="Admin API Surface" title="Dashboard Overview">
+       {!data ? (
+@@ -112,122 +257,104 @@ export function AdminDashboardPage() {
+           </div>
+         )
+       ) : (
+-        <div className="dashboard-stack">
++        <div className="dashboard-stack admin-dashboard-redesign">
+           <AdminPageHero
+-            actions={
+-              <div className="admin-hero-stat-group">
+-                <span className="admin-hero-stat-pill">
+-                  <strong>{(data.stats.pending_reviews ?? 0).toLocaleString()}</strong>
+-                  Pending reviews
+-                </span>
+-                <span className="admin-hero-stat-pill">
+-                  <strong>{(data.stats.pending_agencies ?? 0).toLocaleString()}</strong>
+-                  Agency queue
+-                </span>
+-                <Link className="traveler-itineraries-hero-cta" to="/admin/moderate-content">
+-                  Review items
+-                </Link>
+-              </div>
+-            }
+             description="Track moderation health, queue pressure, and platform activity across travelers, agencies, and destination submissions."
+             kicker="Admin API Surface"
+             title="Dashboard Overview"
+           />
+ 
+-          <section className="metric-grid metric-grid-four">
+-            {statCards.map((stat) => (
+-              <article className="metric-card" key={stat.key}>
+-                <span className="metric-card-icon" style={{ background: stat.iconBg, color: stat.iconColor }}>
+-                  <Icon>{stat.icon}</Icon>
+-                </span>
+-                <div>
+-                  <p className="metric-card-value" style={{ fontSize: '2.25rem' }}>{(data.stats[stat.key] ?? 0).toLocaleString()}</p>
+-                  <p className="metric-card-label" style={{ marginTop: '0.25rem', fontSize: '0.9rem' }}>{stat.label}</p>
+-                  <p className="metric-card-meta" style={{ color: stat.metaColor }}>
+-                    {stat.meta ?? `${stat.metaPrefix ?? ''}${data.stats[stat.metaKey ?? ''] ?? 0}${stat.metaSuffix ?? ''}`}
+-                  </p>
+-                </div>
+-              </article>
+-            ))}
++          <section className="admin-dashboard-metrics">
++            {statCards.map((stat) => {
++              return (
++                <article className={`admin-dashboard-stat is-${stat.kind}`} key={stat.key}>
++                  <span className="admin-dashboard-stat-badge">
++                    <Icon className="admin-dashboard-stat-badge-icon">{stat.icon}</Icon>
++                  </span>
++                  <div className="admin-dashboard-stat-body">
++                    <p className="admin-dashboard-stat-number">{(data.stats[stat.key] ?? 0).toLocaleString()}</p>
++                    <p className="admin-dashboard-stat-title">{stat.label}</p>
++                    <p className="admin-dashboard-stat-note">{stat.meta(data)}</p>
++                  </div>
++                </article>
++              );
++            })}
+           </section>
+ 
+-          <section className="dashboard-grid">
+-            <article className="chart-card" style={{ padding: '1.25rem' }}>
+-              <div className="chart-card-head">
++          <section className="admin-dashboard-chart-grid">
++            <article className="admin-dashboard-card admin-dashboard-chart-card">
++              <div className="admin-dashboard-card-head">
+                 <div>
+-                  <h2 style={{ fontSize: '2rem', fontWeight: 700, color: '#0f172a' }}>User Growth</h2>
+-                  <p className="panel-copy" style={{ marginTop: '0.25rem', fontSize: '0.9rem' }}>Total registered users over time</p>
++                  <h2>User Growth</h2>
++                  <p>Total registered users over time</p>
+                 </div>
+-                <span className="chart-badge">
+-                  Last 7 months
+-                  <svg aria-hidden="true" style={{ width: '0.9rem', height: '0.9rem', color: '#94a3b8' }} viewBox="0 0 20 20" fill="currentColor">
+-                    <path d="m5.5 7 4.5 5 4.5-5h-9Z" />
+-                  </svg>
+-                </span>
++                <span className="admin-dashboard-range-pill">Last 7 months</span>
+               </div>
+-              <ChartBars data={data.user_growth} />
++              <LineTrendChart data={userGrowthData} />
+             </article>
+ 
+-            <article className="chart-card" style={{ padding: '1.25rem' }}>
+-              <div className="chart-card-head">
++            <article className="admin-dashboard-card admin-dashboard-chart-card">
++              <div className="admin-dashboard-card-head">
+                 <div>
+-                  <h2 style={{ fontSize: '2rem', fontWeight: 700, color: '#0f172a' }}>Destination Submissions</h2>
+-                  <p className="panel-copy" style={{ marginTop: '0.25rem', fontSize: '0.9rem' }}>Community contributions per month</p>
++                  <h2>Destination Submissions</h2>
++                  <p>Destination records created per month</p>
+                 </div>
+-                <span className="chart-badge">
+-                  Last 7 months
+-                  <svg aria-hidden="true" style={{ width: '0.9rem', height: '0.9rem', color: '#94a3b8' }} viewBox="0 0 20 20" fill="currentColor">
+-                    <path d="m5.5 7 4.5 5 4.5-5h-9Z" />
+-                  </svg>
+-                </span>
++                <span className="admin-dashboard-range-pill">Last 7 months</span>
+               </div>
+-              <ChartBars data={data.destination_submissions} />
++              <BarTrendChart data={destinationData} />
+             </article>
+           </section>
+ 
+-          <section className="activity-shell">
+-            <article className="activity-card">
+-              <div className="activity-card-head">
+-                <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#0f172a' }}>Recent Activity</h2>
+-                <Link className="surface-link" to="/admin/reports-logs">View All</Link>
++          <section className="admin-dashboard-bottom-grid">
++            <article className="admin-dashboard-card admin-dashboard-activity-card">
++              <div className="admin-dashboard-card-head">
++                <div>
++                  <h2>Recent Activity</h2>
++                  <p>Latest moderation and submission actions across the platform</p>
++                </div>
++                <Link className="admin-dashboard-inline-link" to="/admin/reports-logs">View all</Link>
+               </div>
+-              <div className="activity-feed">
++
++              <div className="admin-dashboard-activity-list">
+                 {data.recent_activity.map((item) => (
+-                  <div className="activity-feed-item" key={`${item.text}-${item.time}`}>
+-                    <span className="activity-feed-icon">
+-                      <Icon className="ty-nav-icon">
++                  <div className="admin-dashboard-activity-item" key={`${item.text}-${item.time}`}>
++                    <span className="admin-dashboard-activity-dot">
++                      <Icon className="admin-dashboard-activity-dot-icon">
+                         <path d="M12 22s7-6.5 7-12a7 7 0 1 0-14 0c0 5.5 7 12 7 12Z" />
+                         <circle cx="12" cy="10" r="2.5" />
+                       </Icon>
+                     </span>
+-                    <div>
+-                      <p style={{ fontSize: '0.9rem', fontWeight: 500, color: '#334155' }}>{item.text}</p>
+-                      <p style={{ marginTop: '0.15rem', fontSize: '0.78rem', color: '#64748b' }}>{item.time}</p>
++                    <div className="admin-dashboard-activity-copy">
++                      <p>{item.text}</p>
++                      <time>{formatRelativeTime(item.time)}</time>
+                     </div>
+                   </div>
+                 ))}
+               </div>
+             </article>
+ 
+-            <article className="alert-card" style={{ padding: '1rem' }}>
+-              <h2 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '1.25rem', fontWeight: 700, color: '#0f172a' }}>
+-                <Icon className="ty-nav-icon" style={{ color: '#f59e0b' } as React.CSSProperties}>
+-                  <path d="M12 9v4M12 17h.01" />
+-                  <path d="M10.3 3.8 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z" />
+-                </Icon>
+-                System Alerts
+-              </h2>
+-              <div className="alert-block alert-amber">
+-                <p style={{ fontWeight: 700 }}>{data.stats.pending_agencies ?? 0} Agencies Pending</p>
+-                <p style={{ marginTop: '0.2rem', fontSize: '0.78rem' }}>Awaiting identity verification</p>
++            <article className="admin-dashboard-card admin-dashboard-alerts-card">
++              <div className="admin-dashboard-card-head">
++                <div>
++                  <h2>System Alerts</h2>
++                  <p>Queues that need immediate review</p>
++                </div>
++              </div>
++
++              <div className="admin-dashboard-alert-list">
++                {alertItems.map((item) => (
++                  <div className={`admin-dashboard-alert-item is-${item.kind}`} key={item.title}>
++                    <p>{item.title}</p>
++                    <span>{item.text}</span>
++                  </div>
++                ))}
+               </div>
+-              <div className="alert-block alert-blue">
+-                <p style={{ fontWeight: 700 }}>{(data.stats.pending_destinations ?? 0) + (data.stats.pending_itineraries ?? 0)} Submissions Pending</p>
+-                <p style={{ marginTop: '0.2rem', fontSize: '0.78rem' }}>Awaiting moderation</p>
++
++              <div className="admin-dashboard-alert-footer">
++                <Link className="ty-btn-primary" to="/admin/moderate-content">
++                  Review Pending Items
++                </Link>
+               </div>
+-              <Link className="ty-btn-primary" style={{ marginTop: '0.75rem', width: '100%' }} to="/admin/moderate-content">
+-                Review Pending Items
+-              </Link>
+             </article>
+           </section>
+         </div>

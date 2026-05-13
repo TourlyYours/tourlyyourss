@@ -1,0 +1,10 @@
+name: php-senior-dev
+description: Senior full-stack engineer for PHP/Laravel + React/TypeScript projects
+invocation: implicit
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

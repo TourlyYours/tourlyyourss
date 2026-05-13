@@ -1,0 +1,604 @@
+diff --git a/web/src/components/DashboardShell.tsx b/web/src/components/DashboardShell.tsx
+index 4150407..3b34ece 100644
+--- a/web/src/components/DashboardShell.tsx
++++ b/web/src/components/DashboardShell.tsx
+@@ -1,9 +1,11 @@
+ import { useEffect, useRef, useState } from 'react';
+ import { Link, useLocation } from 'react-router-dom';
+ import { useAuth, type AuthUser } from '../auth/AuthProvider';
++import { api } from '../lib/api';
++import { readSessionJson, writeSessionJson } from '../lib/browserStorage';
+ 
+ export type TravelerNotification = {
+-  kind: 'itinerary_approved' | 'ai_generated' | 'destination_added' | 'review_activity' | string;
++  kind: 'itinerary_approved' | 'ai_generated' | 'destination_added' | 'review_activity' | 'admin_queue' | 'agency_verification' | 'reports_alert' | string;
+   title: string;
+   message: string;
+   time: string;
+@@ -12,6 +14,17 @@ export type TravelerNotification = {
+ 
+ const EMPTY_NOTIFICATIONS: TravelerNotification[] = [];
+ const TRAVELER_NOTIFICATION_CACHE_KEY = 'tourlyyours.traveler.notifications';
++const ADMIN_NOTIFICATION_CACHE_KEY = 'tourlyyours.admin.notifications';
++
++type AdminDashboardNotificationPayload = {
++  stats?: {
++    pending_destinations?: number;
++    pending_itineraries?: number;
++    pending_agencies?: number;
++    flagged_reviews?: number;
++  };
++  recent_activity?: Array<{ text: string; time: string }>;
++};
+ 
+ type NavNode = {
+   href: string;
+@@ -228,6 +241,33 @@ function NavItem({
+ }
+ 
+ function NotificationGlyph({ kind }: { kind: TravelerNotification['kind'] }) {
++  if (kind === 'admin_queue') {
++    return icon(
++      <>
++        <rect x="4" y="3" width="16" height="18" rx="2" />
++        <path d="M8 7h8M8 11h8M8 15h5" />
++      </>,
++    );
++  }
++
++  if (kind === 'agency_verification') {
++    return icon(
++      <>
++        <rect x="3" y="6" width="18" height="14" rx="2" />
++        <path d="M7 6V4h10v2M8 11h8M8 15h5" />
++      </>,
++    );
++  }
++
++  if (kind === 'reports_alert') {
++    return icon(
++      <>
++        <path d="M12 9v4M12 17h.01" />
++        <path d="M10.3 3.8 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z" />
++      </>,
++    );
++  }
++
+   if (kind === 'itinerary_approved') {
+     return icon(
+       <>
+@@ -264,6 +304,71 @@ function NotificationGlyph({ kind }: { kind: TravelerNotification['kind'] }) {
+   );
+ }
+ 
++function formatNotificationTime(value?: string | null) {
++  if (!value) {
++    return 'Just now';
++  }
++
++  const date = new Date(value);
++  if (Number.isNaN(date.getTime())) {
++    return value;
++  }
++
++  return date.toLocaleString([], {
++    month: 'short',
++    day: 'numeric',
++    hour: 'numeric',
++    minute: '2-digit',
++  });
++}
++
++function buildAdminNotifications(payload: AdminDashboardNotificationPayload): TravelerNotification[] {
++  const notifications: TravelerNotification[] = [];
++  const pendingSubmissions = (payload.stats?.pending_destinations ?? 0) + (payload.stats?.pending_itineraries ?? 0);
++
++  if (pendingSubmissions > 0) {
++    notifications.push({
++      kind: 'admin_queue',
++      title: 'Moderation queue needs review',
++      message: `${pendingSubmissions} destination and itinerary submissions are waiting for moderation.`,
++      time: 'Open Moderate Content',
++      unread: true,
++    });
++  }
++
++  if ((payload.stats?.pending_agencies ?? 0) > 0) {
++    notifications.push({
++      kind: 'agency_verification',
++      title: 'Agency verification pending',
++      message: `${payload.stats?.pending_agencies ?? 0} agencies are waiting for verification review.`,
++      time: 'Open Agency Verification',
++      unread: true,
++    });
++  }
++
++  if ((payload.stats?.flagged_reviews ?? 0) > 0) {
++    notifications.push({
++      kind: 'reports_alert',
++      title: 'Reports and review alerts detected',
++      message: `${payload.stats?.flagged_reviews ?? 0} review or moderation items need attention in reports and logs.`,
++      time: 'Check Reports & Logs',
++      unread: true,
++    });
++  }
++
++  (payload.recent_activity ?? []).slice(0, 3).forEach((item, index) => {
++    notifications.push({
++      kind: index === 0 ? 'review_activity' : 'destination_added',
++      title: 'Recent admin activity',
++      message: item.text,
++      time: formatNotificationTime(item.time),
++      unread: index === 0,
++    });
++  });
++
++  return notifications;
++}
++
+ export function DashboardShell({
+   title,
+   eyebrow,
+@@ -283,21 +388,12 @@ export function DashboardShell({
+   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
+   const notificationWrapRef = useRef<HTMLDivElement | null>(null);
+   const [notifications, setNotifications] = useState<TravelerNotification[]>(() => {
+-    if (travelerNotifications !== undefined) {
++    if (travelerNotifications !== undefined && user?.role === 'traveler') {
+       return travelerNotifications;
+     }
+ 
+-    const raw = window.sessionStorage.getItem(TRAVELER_NOTIFICATION_CACHE_KEY);
+-    if (!raw) {
+-      return EMPTY_NOTIFICATIONS;
+-    }
+-
+-    try {
+-      return JSON.parse(raw) as TravelerNotification[];
+-    } catch {
+-      window.sessionStorage.removeItem(TRAVELER_NOTIFICATION_CACHE_KEY);
+-      return EMPTY_NOTIFICATIONS;
+-    }
++    const cacheKey = user?.role === 'admin' ? ADMIN_NOTIFICATION_CACHE_KEY : TRAVELER_NOTIFICATION_CACHE_KEY;
++    return readSessionJson<TravelerNotification[]>(cacheKey) ?? EMPTY_NOTIFICATIONS;
+   });
+   const unreadCount = notifications.filter((item) => item.unread).length;
+   const notificationPreview = notifications.slice(0, 4);
+@@ -308,9 +404,36 @@ export function DashboardShell({
+     }
+ 
+     setNotifications(travelerNotifications);
+-    window.sessionStorage.setItem(TRAVELER_NOTIFICATION_CACHE_KEY, JSON.stringify(travelerNotifications));
++    writeSessionJson(TRAVELER_NOTIFICATION_CACHE_KEY, travelerNotifications);
+   }, [travelerNotifications]);
+ 
++  useEffect(() => {
++    if (!user || user.role !== 'admin') {
++      return;
++    }
++
++    let cancelled = false;
++
++    void api
++      .get<AdminDashboardNotificationPayload>('/api/v1/admin/dashboard')
++      .then((response) => {
++        if (cancelled) {
++          return;
++        }
++
++        const nextNotifications = buildAdminNotifications(response.data);
++        setNotifications(nextNotifications);
++        writeSessionJson(ADMIN_NOTIFICATION_CACHE_KEY, nextNotifications);
++      })
++      .catch(() => {
++        // Keep cached notifications when dashboard fetch fails.
++      });
++
++    return () => {
++      cancelled = true;
++    };
++  }, [user]);
++
+   useEffect(() => {
+     if (!notificationPanelOpen && !logoutConfirmOpen) {
+       return undefined;
+@@ -363,7 +486,8 @@ export function DashboardShell({
+   const markNotificationRead = (index: number) => {
+     setNotifications((current) => {
+       const next = current.map((item, itemIndex) => (itemIndex === index ? { ...item, unread: false } : item));
+-      window.sessionStorage.setItem(TRAVELER_NOTIFICATION_CACHE_KEY, JSON.stringify(next));
++      const cacheKey = user?.role === 'admin' ? ADMIN_NOTIFICATION_CACHE_KEY : TRAVELER_NOTIFICATION_CACHE_KEY;
++      writeSessionJson(cacheKey, next);
+       return next;
+     });
+   };
+@@ -371,7 +495,8 @@ export function DashboardShell({
+   const markAllNotificationsRead = () => {
+     setNotifications((current) => {
+       const next = current.map((item) => ({ ...item, unread: false }));
+-      window.sessionStorage.setItem(TRAVELER_NOTIFICATION_CACHE_KEY, JSON.stringify(next));
++      const cacheKey = user?.role === 'admin' ? ADMIN_NOTIFICATION_CACHE_KEY : TRAVELER_NOTIFICATION_CACHE_KEY;
++      writeSessionJson(cacheKey, next);
+       return next;
+     });
+   };
+@@ -387,8 +512,8 @@ export function DashboardShell({
+ 
+   const items = navItems[user.role];
+   const useDocumentNavigation = user.role !== 'admin';
+-  const initial = user.name.slice(0, 1).toUpperCase();
+-  const subtitle = `${user.name} · ${roleLabel(user.role)}`;
++  const displayName = user.name || [user.first_name, user.last_name].filter(Boolean).join(' ') || 'User';
++  const initial = displayName.slice(0, 1).toUpperCase();
+ 
+   return (
+     <div className={`role-shell ${roleClass(user.role)}`}>
+@@ -450,28 +575,73 @@ export function DashboardShell({
+               <header className="ty-topbar">
+                 <div className="ty-topbar-inner">
+                   {user.role === 'admin' ? (
+-                    <div className="ty-admin-head">
+-                      <div className="ty-admin-search-wrap">
+-                        <svg className="ty-nav-icon" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+-                          <circle cx="11" cy="11" r="7" />
+-                          <path d="m20 20-3.5-3.5" />
+-                        </svg>
+-                        <input className="ty-input" placeholder="Search admin records..." readOnly value="" />
+-                      </div>
+-                      <div className="ty-admin-top-actions">
+-                        <button className="ty-topbar-icon-btn" aria-label="Notifications" type="button">
+-                          <svg className="ty-nav-icon" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+-                            <path d="M15 17h5l-1.4-1.4a2 2 0 0 1-.6-1.4V11a6 6 0 1 0-12 0v3.2a2 2 0 0 1-.6 1.4L4 17h5" />
+-                            <path d="M9 17a3 3 0 0 0 6 0" />
+-                          </svg>
+-                        </button>
+-                      </div>
+-                      <div className="ty-admin-user">
+-                        <span className="admin-avatar">{initial}</span>
+-                        <div className="ty-admin-user-meta">
+-                          <p>{user.name}</p>
+-                          <p>{roleLabel(user.role)}</p>
++                    <div className="ty-admin-head ty-traveler-head">
++                      <div className="ty-traveler-head-spacer" aria-hidden="true" />
++                      <div className="ty-admin-top-actions ty-traveler-head-actions">
++                        <div className="ty-notification-wrap" ref={notificationWrapRef}>
++                          <button
++                            className="ty-topbar-icon-btn ty-notification-trigger"
++                            aria-expanded={notificationMenuOpen}
++                            aria-label="Notifications"
++                            onClick={() => setNotificationMenuOpen((current) => !current)}
++                            type="button"
++                          >
++                            {iconButtonGlyph()}
++                            {unreadCount > 0 ? <span className="ty-notification-badge">{Math.min(unreadCount, 9)}</span> : null}
++                          </button>
++
++                          {notificationMenuOpen ? (
++                            <div className="ty-notification-menu">
++                              <div className="ty-notification-menu-head">
++                                <h3>Notifications</h3>
++                                {unreadCount > 0 ? (
++                                  <button className="ty-notification-mark-all" onClick={markAllNotificationsRead} type="button">
++                                    Mark all read
++                                  </button>
++                                ) : null}
++                              </div>
++                              <div className="ty-notification-list">
++                                {notificationPreview.length > 0 ? (
++                                  notificationPreview.map((item, index) => (
++                                    <button
++                                      className={item.unread ? 'ty-notification-item ty-notification-item-unread' : 'ty-notification-item'}
++                                      key={`${item.kind}-${item.time}-${index}`}
++                                      onClick={() => markNotificationRead(index)}
++                                      type="button"
++                                    >
++                                      <span className={`ty-notification-item-icon ty-notification-item-icon-${item.kind}`}>
++                                        <NotificationGlyph kind={item.kind} />
++                                      </span>
++                                      <div className="ty-notification-item-copy">
++                                        <div className="ty-notification-item-top">
++                                          <p>{item.title}</p>
++                                          {item.unread ? <span className="ty-notification-unread-dot" /> : null}
++                                        </div>
++                                        <span>{item.message}</span>
++                                        <time>{item.time}</time>
++                                      </div>
++                                    </button>
++                                  ))
++                                ) : (
++                                  <div className="ty-notification-empty">No notifications yet.</div>
++                                )}
++                              </div>
++                              <button
++                                className="ty-notification-view-all"
++                                onClick={() => {
++                                  setNotificationMenuOpen(false);
++                                  setNotificationPanelOpen(true);
++                                }}
++                                type="button"
++                              >
++                                View all notifications
++                              </button>
++                            </div>
++                          ) : null}
+                         </div>
++                        <Link className="ty-agency-avatar-link" to="/profile">
++                          <span className="ty-traveler-avatar">{initial}</span>
++                        </Link>
+                       </div>
+                     </div>
+                   ) : user.role === 'traveler' ? (
+@@ -539,7 +709,9 @@ export function DashboardShell({
+                             </div>
+                           ) : null}
+                         </div>
+-                        <span className="ty-traveler-avatar">{initial}</span>
++                        <Link className="ty-agency-avatar-link" to="/profile">
++                          <span className="ty-traveler-avatar">{initial}</span>
++                        </Link>
+                       </div>
+                     </div>
+                   ) : user.role === 'travel_agency' ? (
+@@ -561,7 +733,7 @@ export function DashboardShell({
+                         <h1 className="ty-page-title">{title}</h1>
+                       </div>
+                       <div className="ty-topbar-actions">
+-                        <div className="ty-user-meta">{subtitle}</div>
++                        <div className="ty-user-meta">{`${displayName} · ${roleLabel(user.role)}`}</div>
+                         <button className="ty-btn-secondary ty-topbar-logout" onClick={() => setLogoutConfirmOpen(true)} type="button">
+                           Log Out
+                         </button>
+diff --git a/web/src/pages/TravelerItineraryDetailPage.tsx b/web/src/pages/TravelerItineraryDetailPage.tsx
+index b5742fc..7f9ee40 100644
+--- a/web/src/pages/TravelerItineraryDetailPage.tsx
++++ b/web/src/pages/TravelerItineraryDetailPage.tsx
+@@ -84,6 +84,24 @@ function budgetFitLabel(value?: 'within_budget' | 'over_budget' | 'unknown') {
+   return 'Budget unknown';
+ }
+ 
++function formatStopTime(value?: string | null) {
++  if (!value) {
++    return null;
++  }
++
++  const match = value.match(/^(\d{1,2}):(\d{2})/);
++  if (!match) {
++    return value;
++  }
++
++  const hours = Number(match[1]);
++  const minutes = match[2];
++  const suffix = hours >= 12 ? 'PM' : 'AM';
++  const normalizedHours = hours % 12 || 12;
++
++  return `${String(normalizedHours).padStart(2, '0')}:${minutes} ${suffix}`;
++}
++
+ const FALLBACK_TIMES = ['07:00 AM', '10:00 AM', '12:00 PM', '03:00 PM', '06:00 PM'];
+ 
+ function stopBadgeClass(stopType: string | null) {
+@@ -246,7 +264,7 @@ export function TravelerItineraryDetailPage() {
+                       day.stops.map((stop, index) => (
+                         <div className="traveler-stop-block" key={stop.id}>
+                           <p className="traveler-stop-time">
+-                            {stop.start_time || FALLBACK_TIMES[index] || 'Planned'}
++                            {formatStopTime(stop.start_time) || FALLBACK_TIMES[index] || 'Planned'}
+                           </p>
+                           <article className="traveler-stop-item">
+                             <div className="traveler-stop-header">
+diff --git a/web/src/pages/UserProfilePage.tsx b/web/src/pages/UserProfilePage.tsx
+index 37af4d8..2c9b5ea 100644
+--- a/web/src/pages/UserProfilePage.tsx
++++ b/web/src/pages/UserProfilePage.tsx
+@@ -112,7 +112,7 @@ function heroCopy(role: AuthUser['role']) {
+ export function UserProfilePage() {
+   const navigate = useNavigate();
+   const { user, syncUser, logout } = useAuth();
+-  const [form, setForm] = useState({ name: '', email: '' });
++  const [form, setForm] = useState({ first_name: '', last_name: '', email: '' });
+   const [deletePassword, setDeletePassword] = useState('');
+   const [stats, setStats] = useState({ trips: 0, reviews: 0, submissions: 0, saved_plans: 0 });
+   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+@@ -131,7 +131,8 @@ export function UserProfilePage() {
+         setProfileUser(profileResponse.data.user);
+         setTravelerProfile(profileResponse.data.traveler_profile ?? null);
+         setForm({
+-          name: profileResponse.data.user.name,
++          first_name: profileResponse.data.user.first_name,
++          last_name: profileResponse.data.user.last_name,
+           email: profileResponse.data.user.email,
+         });
+ 
+@@ -189,7 +190,8 @@ export function UserProfilePage() {
+   };
+ 
+   const activeUser = profileUser ?? user;
+-  const initial = (form.name || activeUser?.name || 'U').slice(0, 1).toUpperCase();
++  const displayName = [form.first_name, form.last_name].filter(Boolean).join(' ') || activeUser?.name || 'User';
++  const initial = displayName.slice(0, 1).toUpperCase();
+   const memberSince = formatDate(profileUser?.created_at ?? null);
+   const copy = heroCopy(activeUser?.role ?? 'traveler');
+   const questionnaire = activeUser?.role === 'traveler'
+@@ -199,7 +201,6 @@ export function UserProfilePage() {
+           .map((interest) => interestLabels[interest] || interest),
+       }
+     : null;
+-  const visibleInterests = questionnaire?.interests || [];
+   const statMeta: Array<{ key: keyof typeof stats; label: string }> = [
+     { key: 'trips', label: 'Itineraries' },
+     { key: 'reviews', label: 'Reviews' },
+@@ -240,7 +241,7 @@ export function UserProfilePage() {
+ 
+             <div className="profile-hero-actions">
+               {activeUser?.role === 'traveler' ? (
+-                <Link className="ty-btn-secondary" reloadDocument to="/traveler/questionnaire">
++                <Link className="ty-btn-secondary" to="/traveler/questionnaire?mode=retake">
+                   Retake Questionnaire
+                 </Link>
+               ) : null}
+@@ -257,21 +258,15 @@ export function UserProfilePage() {
+ 
+           <section className="profile-shell">
+             <aside className="profile-sidebar">
+-              <article className="profile-surface profile-overview-card">
++              <article className="profile-surface profile-overview-card profile-overview-card-centered">
+                 <div className="profile-overview-top">
+                   <span className="profile-avatar">{initial}</span>
+                   <div className="profile-overview-copy">
+-                    <h2>{form.name}</h2>
++                    <h2>{displayName}</h2>
+                     <p>{form.email}</p>
+                   </div>
+                 </div>
+ 
+-                <div className="profile-chip-row">
+-                  <span className="profile-role-chip">{roleLabel(activeUser?.role ?? 'traveler')}</span>
+-                  <span className="profile-status-chip">{labelize(activeUser?.account_status)}</span>
+-                  {activeUser?.profile_completed ? <span className="profile-status-chip">Profile Complete</span> : null}
+-                </div>
+-
+                 <dl className="profile-meta-list">
+                   <div className="profile-meta-item">
+                     <dt>Member since</dt>
+@@ -293,6 +288,28 @@ export function UserProfilePage() {
+               </article>
+ 
+               {activeUser?.role === 'traveler' ? (
++                <>
++                  <article className="profile-surface profile-activity-card">
++                    <div className="profile-card-head">
++                      <div>
++                        <h3 className="profile-card-title">Traveler Activity</h3>
++                      </div>
++                    </div>
++
++                    <div className="profile-stats-grid">
++                      {statMeta.map((item) => (
++                        <div className="profile-stat-tile" key={item.key}>
++                          <strong>{stats[item.key]}</strong>
++                          <span>{item.label}</span>
++                        </div>
++                      ))}
++                    </div>
++                  </article>
++
++                </>
++              ) : null}
++
++              {activeUser?.role !== 'traveler' ? (
+                 <article className="profile-surface">
+                   <div className="profile-card-head">
+                     <div>
+@@ -314,27 +331,36 @@ export function UserProfilePage() {
+             </aside>
+ 
+             <div className="profile-content">
+-              <article className="profile-surface">
++              <article className="profile-surface profile-personal-card">
+                 <div className="profile-card-head">
+                   <div>
+-                    <p className="profile-section-eyebrow">Editable Details</p>
+                     <h3 className="profile-card-title">Personal Information</h3>
+                   </div>
+                 </div>
+ 
+                 <form className="resource-form profile-form-grid" id="profile-edit-form" onSubmit={handleSave}>
+                   <label>
+-                    <span>Name</span>
++                    <span>First Name</span>
+                     <input
+                       className="ty-input"
+-                      onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
++                      onChange={(event) => setForm((current) => ({ ...current, first_name: event.target.value }))}
+                       required
+                       type="text"
+-                      value={form.name}
++                      value={form.first_name}
+                     />
+                   </label>
+                   <label>
+-                    <span>Email</span>
++                    <span>Last Name</span>
++                    <input
++                      className="ty-input"
++                      onChange={(event) => setForm((current) => ({ ...current, last_name: event.target.value }))}
++                      required
++                      type="text"
++                      value={form.last_name}
++                    />
++                  </label>
++                  <label>
++                    <span>Email Address</span>
+                     <input
+                       className="ty-input"
+                       onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
+@@ -349,44 +375,26 @@ export function UserProfilePage() {
+               </article>
+ 
+               {activeUser?.role === 'traveler' ? (
+-                <article className="profile-surface">
++                <article className="profile-surface profile-preferences-card">
+                   <div className="profile-card-head">
+                     <div>
+-                      <p className="profile-section-eyebrow">Travel Profile</p>
+-                      <h3 className="profile-card-title">Preference Summary</h3>
++                      <h3 className="profile-card-title">Travel Preferences</h3>
+                     </div>
+-                    <Link className="card-link" reloadDocument to="/traveler/questionnaire">
+-                      Update questionnaire →
++                    <Link className="card-link" to="/traveler/questionnaire?mode=retake">
++                      Retake questionnaire →
+                     </Link>
+                   </div>
+ 
+-                  <p className="profile-card-copy">
+-                    These preferences are used to personalize AI itinerary generation and improve the relevance of agency recommendations across the platform.
+-                  </p>
+-
+-                  <div className="profile-summary-grid">
+-                    {travelerSummaryRows.map((item) => (
+-                      <div className="profile-summary-tile" key={item.label}>
+-                        <span>{item.label}</span>
+-                        <strong>{item.value}</strong>
+-                      </div>
+-                    ))}
+-                  </div>
+-
+-                  {visibleInterests.length > 0 ? (
+-                    <div className="profile-interest-section">
+-                      <p className="profile-list-label">Selected interests</p>
+-                      <div className="profile-interest-tags">
+-                        {visibleInterests.map((label) => (
+-                          <span className="profile-interest-tag" key={label}>{label}</span>
+-                        ))}
+-                      </div>
+-                    </div>
+-                  ) : (
+-                    <div className="profile-context-banner">
+-                      No interests have been selected yet. Retake the questionnaire to improve itinerary and agency matching.
++                  <div className="profile-preference-stack">
++                    <div className="profile-summary-grid profile-summary-grid-compact">
++                      {travelerSummaryRows.map((item) => (
++                        <div className="profile-summary-tile" key={item.label}>
++                          <span>{item.label}</span>
++                          <strong>{item.value}</strong>
++                        </div>
++                      ))}
+                     </div>
+-                  )}
++                  </div>
+                 </article>
+               ) : (
+                 <article className="profile-surface">
+@@ -422,10 +430,9 @@ export function UserProfilePage() {
+                 </article>
+               )}
+ 
+-              <article className="profile-surface profile-danger-zone">
++              <article className="profile-surface profile-danger-zone" id="profile-danger-zone">
+                 <div className="profile-card-head">
+                   <div>
+-                    <p className="profile-section-eyebrow">Danger Zone</p>
+                     <h3 className="profile-card-title">Delete Account</h3>
+                   </div>
+                 </div>
